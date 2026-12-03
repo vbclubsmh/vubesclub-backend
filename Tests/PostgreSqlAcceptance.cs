@@ -193,6 +193,8 @@ internal static class PostgreSqlAcceptance
         (await server.Send("DELETE", Api + "/auth/session", bearer: refreshed.AccessToken)).Expect(HttpStatusCode.NoContent);
         (await server.Send("GET", Api + "/auth/session", bearer: refreshed.AccessToken)).Expect(HttpStatusCode.Unauthorized);
         Checks.Passed("refresh rotates tokens, rejects reuse and logout revokes the session");
+        await VerifyAccounts(server, db, gateway);
+        await VerifyOpenUntilEnd(server, db, gateway);
         await app.StopAsync();
     }
 
@@ -325,6 +327,108 @@ internal static class PostgreSqlAcceptance
         Checks.Passed("all screen reads, saved events, follows, introduction replay, ratings, live route and location opt-in/update/revocation");
     }
 
+    private static ApplicationOtp Applicant(string phone, string email) => new(phone, "Yeni Aday", email,
+        null, null, null, null, new DateOnly(1994, 5, 2), null, null, null, null, true);
+
+    private static async Task SkipResendWindow(ClubDb db, string phone) =>
+        await db.Set<OtpChallenge>().Where(c => c.Phone == phone)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.ResendAt, DateTime.UtcNow.AddMinutes(-1)));
+
+    private static async Task VerifyAccounts(InProcessServer server, ClubDb db, TestGateway gateway)
+    {
+        const string phone = "+905550007001";
+        const string email = "yeni.aday@example.com";
+        var received = await VerifyApplicationOtp(server, Applicant(phone, email));
+        var pending = await db.Set<Member>().AsNoTracking().SingleAsync(m => m.Phone == phone);
+        Checks.Require(pending.Status == "pending" && pending.HeightCm == null,
+            "An application without optional fields must create a pending member.");
+        var state = (await server.Send("GET", Api + "/auth/session", bearer: received.Tokens.AccessToken))
+            .Expect(HttpStatusCode.OK).Read<Session>();
+        Checks.Require(state.NextAction == "review", "Applicant session must stay in review.");
+        (await server.Send("GET", Api + "/events", bearer: received.Tokens.AccessToken)).Expect(HttpStatusCode.Forbidden);
+        (await server.Send("GET", Api + "/me", bearer: received.Tokens.AccessToken)).Expect(HttpStatusCode.Forbidden);
+
+        await SkipResendWindow(db, phone);
+        var login = await VerifyOtp(server, new LoginOtp(phone));
+        Checks.Require(login.Session.NextAction == "review", "Pending sign-in must show the review state.");
+        (await server.Send("GET", Api + "/events", bearer: login.Tokens.AccessToken)).Expect(HttpStatusCode.Forbidden);
+        (await server.Send("DELETE", Api + "/me/account", bearer: login.Tokens.AccessToken)).Expect(HttpStatusCode.NoContent);
+        Checks.Require(!await db.Set<Member>().AnyAsync(m => m.Phone == phone) &&
+            !await db.Set<ApplicationEntry>().AnyAsync(a => a.MemberId == pending.Id), "Pending account was not removed.");
+        (await server.Send("GET", Api + "/auth/session", bearer: login.Tokens.AccessToken)).Expect(HttpStatusCode.Unauthorized);
+
+        var again = await VerifyApplicationOtp(server, Applicant(phone, email));
+        (await server.Send("DELETE", Api + "/me/account", bearer: again.Tokens.AccessToken)).Expect(HttpStatusCode.NoContent);
+        for (var i = 0; i < 5; i++)
+            (await server.Send("POST", Api + "/auth/application-otp-challenges", Applicant("+90555000800" + i, "tek.adres@example.com")))
+                .Expect(HttpStatusCode.Accepted);
+        (await server.Send("POST", Api + "/auth/application-otp-challenges", Applicant("+905550008009", "tek.adres@example.com")))
+            .Expect(HttpStatusCode.TooManyRequests);
+        Checks.Passed("optional application fields, review-only session, in-app account deletion, re-application and per-address code limit");
+
+        foreach (var (number, amount, expected) in new[]
+        {
+            ("+905550007002", 0L, HttpStatusCode.NoContent), ("+905550007003", 10000L, HttpStatusCode.Conflict)
+        })
+        {
+            await VerifyApplicationOtp(server, Applicant(number, "uye" + amount + "@example.com"));
+            await db.Set<Member>().Where(m => m.Phone == number).ExecuteUpdateAsync(s => s.SetProperty(m => m.Status, "active"));
+            await SkipResendWindow(db, number);
+            var session = await VerifyOtp(server, new LoginOtp(number));
+            var access = session.Tokens.AccessToken;
+            var version = await MakeEvent(db, amount);
+            await Join(server, gateway, version, access);
+            var memberId = (await db.Set<Member>().AsNoTracking().SingleAsync(m => m.Phone == number)).Id;
+            (await server.Send("DELETE", Api + "/me/account", bearer: access)).Expect(expected);
+            var kept = await db.Set<VubesClub.Api.Persistence.BookingRow>().CountAsync(b => b.MemberId == memberId);
+            Checks.Require(kept == (expected == HttpStatusCode.NoContent ? 0 : 1), "Unexpected bookings after account deletion.");
+        }
+        Checks.Passed("account deletion removes free bookings and keeps accounts with real charges");
+    }
+
+    private static async Task VerifyOpenUntilEnd(InProcessServer server, ClubDb db, TestGateway gateway)
+    {
+        const string number = "+905550007004";
+        await VerifyApplicationOtp(server, Applicant(number, "gec.katilan@example.com"));
+        await db.Set<Member>().Where(m => m.Phone == number).ExecuteUpdateAsync(s => s.SetProperty(m => m.Status, "active"));
+        await SkipResendWindow(db, number);
+        var access = (await VerifyOtp(server, new LoginOtp(number))).Tokens.AccessToken;
+
+        var running = await MakeEvent(db, 0);
+        var now = DateTime.UtcNow;
+        // Kayıt kapanışı geçmişte olsa da katılım etkinlik bitene kadar açıktır.
+        await db.Set<ClubEvent>().Where(e => e.Id == running.EventId)
+            .ExecuteUpdateAsync(s => s.SetProperty(e => e.Closes, now.AddHours(-2)));
+        await db.Set<EventVersion>().Where(v => v.Id == running.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(v => v.Starts, now.AddHours(-1)).SetProperty(v => v.Ends, now.AddHours(1)));
+        var detail = (await server.Send("GET", Api + "/events/" + running.EventId, bearer: access)).Expect(HttpStatusCode.OK).Read<EventDetail>();
+        Checks.Require(detail.Event.Phase == "inProgress" && detail.Viewer.Primary == "join", "A running event must stay joinable.");
+        var list = (await server.Send("GET", Api + "/events?limit=100", bearer: access)).Expect(HttpStatusCode.OK).Read<EventPage>();
+        Checks.Require(list.Items.Any(c => c.Id == running.EventId), "A running event must stay listed.");
+        await Join(server, gateway, running, access);
+        var bookings = (await server.Send("GET", Api + "/me/bookings?bucket=inProgress", bearer: access)).Expect(HttpStatusCode.OK).Read<BookingPage>();
+        Checks.Require(bookings.Items.Count == 1, "A late join must appear under the running events.");
+
+        var ended = await MakeEvent(db, 0);
+        await db.Set<EventVersion>().Where(v => v.Id == ended.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(v => v.Starts, now.AddHours(-3)).SetProperty(v => v.Ends, now.AddMinutes(-1)));
+        (await server.Send("POST", Api + "/booking-holds", new CreateHold(ended.EventId, ended.Revision), access, "ended-event"))
+            .Expect(HttpStatusCode.Forbidden);
+        list = (await server.Send("GET", Api + "/events?limit=100", bearer: access)).Expect(HttpStatusCode.OK).Read<EventPage>();
+        Checks.Require(list.Items.All(c => c.Id != ended.EventId), "An ended event must leave the list.");
+        Checks.Passed("running events stay listed and joinable until they end");
+    }
+
+    private static async Task Join(InProcessServer server, TestGateway gateway, EventVersion version, string access)
+    {
+        var hold = (await server.Send("POST", Api + "/booking-holds", new CreateHold(version.EventId, version.Revision), access, "join-" + version.EventId))
+            .Expect(HttpStatusCode.Created).Read<Hold>();
+        var payment = await StartPayment(server, hold, access, HttpStatusCode.Created);
+        await SendNoticeTwice(server, gateway, gateway.Paid(payment.PaymentId, DateTime.UtcNow));
+        var confirmed = (await server.Send("GET", Api + "/booking-holds/" + hold.Id, bearer: access)).Expect(HttpStatusCode.OK).Read<Hold>();
+        Checks.Require(confirmed.State == "confirmed", "Join was not confirmed: " + confirmed.State);
+    }
+
     private static async Task<VerifiedSession> VerifyOtp(InProcessServer server, LoginOtp request)
     {
         var challenge = (await server.Send("POST", Api + "/auth/otp-challenges", request)).Expect(HttpStatusCode.Accepted).Read<Challenge>();
@@ -334,7 +438,7 @@ internal static class PostgreSqlAcceptance
         return (await server.Send("POST", path, new VerifyRequest("111111"))).Expect(HttpStatusCode.OK).Read<VerifiedSession>();
     }
 
-    private static async Task VerifyApplicationOtp(InProcessServer server, ApplicationOtp request)
+    private static async Task<ApplicationReceived> VerifyApplicationOtp(InProcessServer server, ApplicationOtp request)
     {
         var challenge = (await server.Send("POST", Api + "/auth/application-otp-challenges", request))
             .Expect(HttpStatusCode.Accepted).Read<Challenge>();
@@ -344,9 +448,10 @@ internal static class PostgreSqlAcceptance
         var result = (await server.Send("POST", path, new VerifyRequest("111111")))
             .Expect(HttpStatusCode.OK).Read<ApplicationReceived>();
         Checks.Require(result.NextAction == "applicationReceived", "Application verification did not finish in review state.");
+        return result;
     }
 
-    private static async Task<EventVersion> MakeEvent(ClubDb db)
+    private static async Task<EventVersion> MakeEvent(ClubDb db, long amount = 10000)
     {
         var now = DateTime.UtcNow;
         var trainer = await db.Set<Trainer>().FirstAsync();
@@ -358,7 +463,7 @@ internal static class PostgreSqlAcceptance
         {
             EventId = clubEvent.Id, Revision = "v1", Title = "Kabul testi", Place = "İstanbul",
             Starts = now.AddDays(2), Ends = now.AddDays(2).AddHours(1), TimeZone = "Europe/Istanbul",
-            SportId = sport.Id, Level = "easy", Amount = 10000, Currency = "TRY",
+            SportId = sport.Id, Level = "easy", Amount = amount, Currency = "TRY",
             Meeting = "Giriş", TermsVersion = "v1", TermsUrl = "https://example.invalid/terms"
         };
         db.Add(version);

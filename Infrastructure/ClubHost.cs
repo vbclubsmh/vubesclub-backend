@@ -1,5 +1,6 @@
 using VubesClub.Api.Contracts;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using VubesClub.Api.Modules.Booking;
 using VubesClub.Api.Modules.Catalog;
 using VubesClub.Api.Modules.Community;
@@ -17,9 +18,19 @@ public static class ClubHost
         var connection = builder.Configuration.GetConnectionString("Club")
             ?? throw new InvalidOperationException("ConnectionStrings:Club is required.");
 
-        builder.Services.AddDbContext<ClubDb>(options => options.UseNpgsql(connection));
+        // Sunucudaki PostgreSQL 30 bağlantıyla sınırlı: havuz bu sınırın altında kalır ve yoğunlukta istekler
+        // hata almak yerine sırada bekler.
+        var database = new NpgsqlConnectionStringBuilder(connection);
+        if (!connection.Contains("Pool Size", StringComparison.OrdinalIgnoreCase)) database.MaxPoolSize = 20;
+        if (database.Timeout < 15) database.Timeout = 15;
+
+        builder.Services.AddDbContext<ClubDb>(options => options.UseNpgsql(database.ConnectionString));
         builder.Services.AddSingleton(TimeProvider.System);
-        builder.Services.AddSingleton<IMailSender, MailSender>();
+        builder.Services.AddSingleton<MailSender>();
+        builder.Services.AddSingleton(services => new QueuedMailSender(
+            services.GetRequiredService<MailSender>(), services.GetRequiredService<ILogger<QueuedMailSender>>()));
+        builder.Services.AddSingleton<IMailSender>(services => services.GetRequiredService<QueuedMailSender>());
+        builder.Services.AddHostedService(services => services.GetRequiredService<QueuedMailSender>());
         builder.Services.AddSingleton<ISmsCodes, OtpCodes>();
         builder.Services.AddSingleton<OtpProtector>();
         builder.Services.AddSingleton<AvatarStore>();
@@ -32,6 +43,7 @@ public static class ClubHost
         builder.Services.AddScoped<Caller>();
         builder.Services.AddScoped<IdentityService>();
         builder.Services.AddScoped<ProfileService>();
+        builder.Services.AddScoped<AccountService>();
         builder.Services.AddScoped<CatalogQueries>();
         builder.Services.AddScoped<BookingService>();
         builder.Services.AddScoped<BookingMailer>();
@@ -85,12 +97,8 @@ public static class ClubHost
             return Results.Ok();
         });
 
-        app.MapGet("/development/event-terms/v1", () => Results.Text(
-            "Vubes Club · Etkinlik katılım koşulları (v1)\n\n" +
-            "Katılımınız seçtiğiniz etkinliğin gösterilen programı için kaydedilir. Ödeme altyapısı devreye alınana kadar " +
-            "katılım ödeme alınmadan kesinleştirilir ve kart bilgisi alınmaz. Etkinlik girişinde e-postanızdaki veya " +
-            "uygulamadaki QR kodunu standımızda okutmanız gerekir.",
-            "text/plain; charset=utf-8"));
+        // Eski etkinlik kayıtlarının gösterdiği adres; güncel metin web sitesindedir.
+        app.MapGet("/development/event-terms/v1", () => Results.Redirect("https://vubesclub.com/katilim-kosullari.html"));
 
         app.MapGet("/health/live", () => Results.Ok());
 

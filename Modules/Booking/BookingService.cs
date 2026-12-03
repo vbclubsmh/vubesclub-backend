@@ -36,7 +36,7 @@ public sealed class BookingService(ClubDb db, Caller caller, CatalogQueries cata
             ?? throw ApiFault.Missing();
         if (version.Revision != input.ProgramVersion)
             throw ApiFault.Conflict("PROGRAM_CHANGED", "Etkinlik programı güncellendi.");
-        if (version.Starts <= now || !await catalog.CanJoin(e, ct)) throw ApiFault.Forbidden();
+        if (!await catalog.CanJoin(e, version.Ends, ct)) throw ApiFault.Forbidden();
         if (await db.Set<BookingEntity>().AnyAsync(b => b.EventId == e.Id && b.MemberId == caller.MemberId && b.Status == "confirmed", ct))
             throw ApiFault.Conflict("ALREADY_BOOKED", "Bu etkinliğe zaten katıldınız.");
 

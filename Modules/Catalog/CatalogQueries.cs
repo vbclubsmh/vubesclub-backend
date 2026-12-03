@@ -57,10 +57,11 @@ public sealed class CatalogQueries(ClubDb db, Caller caller, TimeProvider clock)
         where e.Published && !e.Cancelled
         select v;
 
-    public async Task<bool> CanJoin(ClubEvent e, CancellationToken ct)
+    /// <summary>Katılım her zaman etkinlik bittiğinde kapanır; başlamış etkinliğe de katılınabilir.</summary>
+    public async Task<bool> CanJoin(ClubEvent e, DateTime ends, CancellationToken ct)
     {
         var now = Now;
-        if (!e.Published || e.Cancelled || now >= e.Closes) return false;
+        if (!e.Published || e.Cancelled || now >= ends) return false;
         if (now >= e.Opens) return true;
         return e.PremiumOpens <= now && await db.Set<Subscription>()
             .AnyAsync(s => s.MemberId == caller.MemberId && s.Starts <= now && s.Ends > now, ct);
@@ -109,7 +110,7 @@ public sealed class CatalogQueries(ClubDb db, Caller caller, TimeProvider clock)
             .OrderByDescending(h => h.Expires).FirstOrDefaultAsync(ct);
         var booked = booking?.Status == "confirmed";
         var primary = booked ? "viewPass" : hold != null ? "resumeCheckout" :
-            card.Phase == "upcoming" && await CanJoin(e, ct) ? "join" : "none";
+            await CanJoin(e, v.Ends, ct) ? "join" : "none";
         var ownRating = await db.Set<RatingRow>().Where(r => r.MemberId == caller.MemberId && r.EventId == eventId)
             .Select(r => new MyRating(r.Stars, r.Moderation)).SingleOrDefaultAsync(ct);
         var viewer = new Viewer(primary, primary == "none" ? "BOOKING_CLOSED" : null,

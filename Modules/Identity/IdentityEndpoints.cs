@@ -30,6 +30,14 @@ public static class IdentityEndpoints
             return Results.NoContent();
         });
 
+        // Onay bekleyen, reddedilen veya askıdaki üye de hesabını silebilir.
+        var account = api.MapGroup("/me/account").ForMembers(false);
+        account.MapDelete("", async (Caller caller, AccountService accounts, CancellationToken ct) =>
+        {
+            await accounts.Delete(caller.MemberId, ct);
+            return Results.NoContent();
+        });
+
         var me = api.MapGroup("/me").ForMembers();
         me.MapGet("", async (Caller caller, ClubDb db, CancellationToken ct) =>
         {

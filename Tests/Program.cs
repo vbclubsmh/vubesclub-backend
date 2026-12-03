@@ -83,6 +83,8 @@ Checks.Passed($"{protectedRoutes.Length} protected operations reject an anonymou
     Checks.Passed("booking e-mail embeds the QR code and the QR payload round-trips");
 }
 
+await MailQueue.Run();
+
 var gateway = services.GetRequiredService<IPaymentGateway>();
 Checks.Require(!gateway.IsConfigured, "A production payment provider was unexpectedly enabled.");
 try

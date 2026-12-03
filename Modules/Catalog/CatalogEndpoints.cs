@@ -40,7 +40,7 @@ public static class CatalogEndpoints
     {
         var page = Paging.Parse(cursor, limit);
         var now = catalog.Now;
-        var query = catalog.PublishedVersions().Where(v => v.Starts > now);
+        var query = catalog.PublishedVersions().Where(v => v.Ends > now);
 
         if (sport != null) query = query.Where(v => db.Set<SportRow>().Any(s => s.Id == v.SportId && s.Code == sport));
         if (level != null) query = query.Where(v => v.Level == level);

@@ -25,8 +25,8 @@ public sealed class IdentityService(
     {
         if (!request.AdultDeclared || string.IsNullOrWhiteSpace(request.FullName) || request.FullName.Length > 150 ||
             !IsPhone(request.Phone) ||
-            !IsEmail(request.Email) || !RequiredText(request.University, 160) || !RequiredText(request.JobTitle, 120) ||
-            request.HeightCm is < 100 or > 250 || request.WeightKg is < 30 or > 300 ||
+            !IsEmail(request.Email) || !Fits(request.University, 160) || !Fits(request.JobTitle, 120) ||
+            !ProfileService.ValidHeight(request.HeightCm) || !ProfileService.ValidWeight(request.WeightKg) ||
             !ProfileService.ValidBirthDate(request.BirthDate, DateOnly.FromDateTime(Now)) ||
             !Fits(request.Workplace, 160) || !Fits(request.Instagram, 100) || !Fits(request.LinkedIn, 300))
             throw ApiFault.Invalid("Üyelik bilgilerini kontrol edin.");
@@ -69,6 +69,11 @@ public sealed class IdentityService(
         if (await recent.AnyAsync(c => c.ResendAt > now, ct) || await recent.CountAsync(ct) >= 5 ||
             await recent.SumAsync(c => (int?)c.Attempts, ct) >= 5)
             throw Limit();
+        // Aynı adrese farklı numaralarla art arda kod gönderilemez (kötüye kullanım ve spam itibarı).
+        var applicationEmail = application?.Email.Trim().ToLowerInvariant();
+        if (applicationEmail is not null && await db.Set<OtpChallenge>()
+                .CountAsync(c => c.Email == applicationEmail && c.Created > now.AddMinutes(-OtpCodes.LifetimeMinutes), ct) >= 5)
+            throw Limit();
 
         await db.Set<OtpChallenge>().Where(c => c.Phone == phone && !c.Consumed)
             .ExecuteUpdateAsync(set => set.SetProperty(c => c.Consumed, true), ct);
@@ -77,9 +82,9 @@ public sealed class IdentityService(
             Phone = phone,
             InviteId = invitationId,
             FullName = fullName?.Trim(),
-            Email = application?.Email.Trim().ToLowerInvariant(),
-            University = application?.University.Trim(),
-            JobTitle = application?.JobTitle.Trim(),
+            Email = applicationEmail,
+            University = EmptyToNull(application?.University),
+            JobTitle = EmptyToNull(application?.JobTitle),
             HeightCm = application?.HeightCm,
             WeightKg = application?.WeightKg,
             BirthDate = application?.BirthDate,
@@ -187,8 +192,8 @@ public sealed class IdentityService(
                 MemberId = member.Id,
                 InvitationId = challenge.InviteId,
                 AdultDeclaredAt = now,
-                University = challenge.University!,
-                JobTitle = challenge.JobTitle!,
+                University = challenge.University ?? "",
+                JobTitle = challenge.JobTitle ?? "",
                 HeightCm = challenge.HeightCm,
                 WeightKg = challenge.WeightKg,
                 BirthDate = challenge.BirthDate,
@@ -199,25 +204,14 @@ public sealed class IdentityService(
             });
         }
 
-        if (member is not null && member.Status != "active" && !applicationCreated)
-        {
-            challenge.Attempts++;
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
-            throw ApiFault.Forbidden();
-        }
-
         IResult result;
         if (member is null)
         {
             result = Results.Ok(new InvitationRequired("invitationRequired"));
         }
-        else if (applicationCreated)
-        {
-            result = Results.Ok(new ApplicationReceived("applicationReceived"));
-        }
         else
         {
+            // Onay bekleyen üyeye de oturum açılır; etkinlik uçları aktif üyelik ister (HttpPipeline).
             await db.Set<MobileSession>().Where(s => s.MemberId == member.Id && !s.Revoked)
                 .ExecuteUpdateAsync(set => set.SetProperty(s => s.Revoked, true), ct);
             var session = new MobileSession
@@ -226,7 +220,9 @@ public sealed class IdentityService(
             };
             var tokens = Rotate(session, now);
             db.Add(session);
-            result = Results.Ok(new VerifiedSession(Describe(member.Status, session.Expires), tokens));
+            result = applicationCreated
+                ? Results.Ok(new ApplicationReceived("applicationReceived", tokens))
+                : Results.Ok(new VerifiedSession(Describe(member.Status, session.Expires), tokens));
         }
 
         challenge.Consumed = true;
@@ -294,9 +290,6 @@ public sealed class IdentityService(
 
     private static bool IsPhone(string? phone) =>
         phone is not null && Regex.IsMatch(phone.Trim(), @"^\+[1-9][0-9]{7,14}$");
-
-    private static bool RequiredText(string? value, int maxLength) =>
-        !string.IsNullOrWhiteSpace(value) && value.Trim().Length <= maxLength;
 
     private static bool Fits(string? value, int maxLength) => value is null || value.Trim().Length <= maxLength;
 

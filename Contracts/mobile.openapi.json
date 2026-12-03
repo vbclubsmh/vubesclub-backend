@@ -2770,6 +2770,46 @@
           }
         }
       }
+    },
+    "/me/account": {
+      "delete": {
+        "tags": [
+          "Profil"
+        ],
+        "operationId": "deleteMyAccount",
+        "summary": "Üyeliği veya başvuruyu, bağlı kayıtlarla birlikte kalıcı olarak sil.",
+        "security": [
+          {
+            "bearerSession": []
+          }
+        ],
+        "x-access": "session",
+        "responses": {
+          "204": {
+            "description": "Başarılı."
+          },
+          "401": {
+            "description": "Oturum doğrulanamadı",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Eğitmen hesabı veya ödeme kaydı nedeniyle destek gerekli",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3061,22 +3101,32 @@
             "maxLength": 254
           },
           "university": {
-            "type": "string",
-            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
             "maxLength": 160
           },
           "jobTitle": {
-            "type": "string",
-            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ],
             "maxLength": 120
           },
           "heightCm": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "minimum": 100,
             "maximum": 250
           },
           "weightKg": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "minimum": 30,
             "maximum": 300
           },
@@ -3122,10 +3172,6 @@
           "phone",
           "fullName",
           "email",
-          "university",
-          "jobTitle",
-          "heightCm",
-          "weightKg",
           "adultDeclared",
           "birthDate"
         ],
@@ -3277,10 +3323,14 @@
           "nextAction": {
             "type": "string",
             "const": "applicationReceived"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/Tokens"
           }
         },
         "required": [
-          "nextAction"
+          "nextAction",
+          "tokens"
         ],
         "additionalProperties": false
       },

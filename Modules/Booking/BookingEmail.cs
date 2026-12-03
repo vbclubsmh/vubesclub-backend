@@ -30,7 +30,7 @@ public static class BookingEmail
         {when}
         {place}
 
-        Etkinlik girişinde standımızda bu kodu okutun: {qr}
+        Etkinlik girişinde bu kodu gösterin: {qr}
         (QR kodu e-postadaki görselde ve uygulamada Etkinliklerim bölümünde de var.)
 
         Vubes Club · More than fitness.
@@ -68,7 +68,7 @@ public static class BookingEmail
                     <p style="margin:0 0 6px;font:300 24px 'Helvetica Neue',Helvetica,Arial,sans-serif;color:#d9d3c3;letter-spacing:-0.3px;">{{E(title)}}</p>
                     <p style="margin:0;font:400 14px/1.6 Helvetica,Arial,sans-serif;color:#9a9486;">{{E(when)}}<br>{{E(place)}}</p>
                   </td></tr></table>
-                <p style="margin:26px 0 14px;text-align:center;font:400 14px/1.55 Helvetica,Arial,sans-serif;color:#9a9486;">Etkinlik girişinde standımızda bu QR kodu okutun.</p>
+                <p style="margin:26px 0 14px;text-align:center;font:400 14px/1.55 Helvetica,Arial,sans-serif;color:#9a9486;">Etkinlik girişinde bu QR kodu gösterin.</p>
                 <table role="presentation" align="center" cellpadding="0" cellspacing="0"><tr>
                   <td bgcolor="#ffffff" style="background-color:#ffffff;border-radius:14px;padding:10px;">
                     <img src="cid:{{qrCid}}" width="220" height="220" alt="Etkinlik QR kodu"

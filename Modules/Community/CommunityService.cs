@@ -8,8 +8,7 @@ namespace VubesClub.Api.Modules.Community;
 
 public sealed class CommunityService(ClubDb db, Caller caller, CatalogQueries catalog)
 {
-    private IQueryable<Trainer> Accessible() => db.Set<Trainer>().Where(trainer => trainer.Active &&
-        db.Set<ClubEvent>().Any(e => e.TrainerId == trainer.Id && e.Published && !e.Cancelled));
+    private IQueryable<Trainer> Accessible() => db.Set<Trainer>().Where(trainer => trainer.Active);
 
     public async Task<TrainerPage> List(bool? followingOnly, string? cursor, int? limit, CancellationToken ct)
     {
@@ -44,7 +43,7 @@ public sealed class CommunityService(ClubDb db, Caller caller, CatalogQueries ca
             .Select(e => new { e.Id, e.TrainerId }).ToDictionaryAsync(e => e.Id, e => e.TrainerId, ct);
         var versions = catalog.PublishedVersions().Where(v => owners.Keys.Contains(v.EventId));
         var now = catalog.Now;
-        var upcoming = await catalog.Cards(versions.Where(v => v.Starts > now)).ToListAsync(ct);
+        var upcoming = await catalog.Cards(versions.Where(v => v.Ends > now)).ToListAsync(ct);
         var rated = await catalog.Cards(versions.Where(v => v.Ends <= now &&
             db.Set<RatingRow>().Any(r => r.EventId == v.EventId && r.Moderation == "published"))).ToListAsync(ct);
 
@@ -77,7 +76,7 @@ public sealed class CommunityService(ClubDb db, Caller caller, CatalogQueries ca
 
         var versions = catalog.PublishedVersions().Where(v => db.Set<ClubEvent>().Any(e => e.Id == v.EventId && e.TrainerId == id));
         var now = catalog.Now;
-        var upcoming = await catalog.Cards(versions.Where(v => v.Starts > now)).ToListAsync(ct);
+        var upcoming = await catalog.Cards(versions.Where(v => v.Ends > now)).ToListAsync(ct);
         var rated = await catalog.Cards(versions.Where(v => v.Ends <= now &&
             db.Set<RatingRow>().Any(r => r.EventId == v.EventId && r.Moderation == "published"))).ToListAsync(ct);
         return new TrainerDetail(trainer, preview, upcoming.OrderBy(v => v.StartsAt).ToArray(), rated.OrderByDescending(v => v.StartsAt).ToArray());
@@ -124,9 +123,8 @@ public sealed class CommunityService(ClubDb db, Caller caller, CatalogQueries ca
 
     private async Task VisibleTrainer(Guid id, CancellationToken ct)
     {
-        if (!await db.Set<Trainer>().AnyAsync(t => t.Id == id && t.Active &&
-                db.Set<Member>().Any(m => m.Id == t.MemberId && m.Status == "active") &&
-                db.Set<ClubEvent>().Any(e => e.TrainerId == id && e.Published && !e.Cancelled), ct))
+        if (!await Accessible().AnyAsync(t => t.Id == id &&
+                db.Set<Member>().Any(m => m.Id == t.MemberId && m.Status == "active"), ct))
             throw ApiFault.Missing();
     }
 }
