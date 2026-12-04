@@ -66,7 +66,8 @@ public sealed class IdentityService(
         await db.LockAsync("otp:" + phone, ct);
         var now = Now;
         var recent = db.Set<OtpChallenge>().Where(c => c.Phone == phone && c.Created > now.AddMinutes(-OtpCodes.LifetimeMinutes));
-        if (await recent.AnyAsync(c => c.ResendAt > now, ct) || await recent.CountAsync(ct) >= 5 ||
+        // Bekleme yalnız henüz girilmemiş koda uygulanır; doğrulanıp kullanılan kod sonraki girişi bekletmez.
+        if (await recent.AnyAsync(c => !c.Consumed && c.ResendAt > now, ct) || await recent.CountAsync(ct) >= 5 ||
             await recent.SumAsync(c => (int?)c.Attempts, ct) >= 5)
             throw Limit();
         // Aynı adrese farklı numaralarla art arda kod gönderilemez (kötüye kullanım ve spam itibarı).

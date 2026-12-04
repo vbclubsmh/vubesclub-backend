@@ -112,9 +112,6 @@ internal static class PostgreSqlAcceptance
         Checks.Require(await db.Set<ApplicationEntry>().AnyAsync(entry => entry.MemberId == applicationMember.Id &&
             entry.InvitationId != null && entry.University == "Test University"), "Application profile data was not persisted.");
         await db.Set<Member>().Where(m => m.Phone == ApplicantPhone).ExecuteUpdateAsync(s => s.SetProperty(m => m.Status, "active"));
-        // The 60 second resend window of the application code would otherwise throttle the first sign-in.
-        await db.Set<OtpChallenge>().Where(c => c.Phone == ApplicantPhone)
-            .ExecuteUpdateAsync(s => s.SetProperty(c => c.ResendAt, DateTime.UtcNow.AddMinutes(-1)));
         var applicant = await VerifyOtp(server, new LoginOtp(ApplicantPhone));
         Checks.Passed("seed replay, application intake, approval gate and approved sign-in");
 
@@ -194,6 +191,7 @@ internal static class PostgreSqlAcceptance
         (await server.Send("GET", Api + "/auth/session", bearer: refreshed.AccessToken)).Expect(HttpStatusCode.Unauthorized);
         Checks.Passed("refresh rotates tokens, rejects reuse and logout revokes the session");
         await VerifyAccounts(server, db, gateway);
+        await VerifyResendCooldown(server);
         await VerifyOpenUntilEnd(server, db, gateway);
         await app.StopAsync();
     }
@@ -330,10 +328,6 @@ internal static class PostgreSqlAcceptance
     private static ApplicationOtp Applicant(string phone, string email) => new(phone, "Yeni Aday", email,
         null, null, null, null, new DateOnly(1994, 5, 2), null, null, null, null, true);
 
-    private static async Task SkipResendWindow(ClubDb db, string phone) =>
-        await db.Set<OtpChallenge>().Where(c => c.Phone == phone)
-            .ExecuteUpdateAsync(s => s.SetProperty(c => c.ResendAt, DateTime.UtcNow.AddMinutes(-1)));
-
     private static async Task VerifyAccounts(InProcessServer server, ClubDb db, TestGateway gateway)
     {
         const string phone = "+905550007001";
@@ -348,7 +342,6 @@ internal static class PostgreSqlAcceptance
         (await server.Send("GET", Api + "/events", bearer: received.Tokens.AccessToken)).Expect(HttpStatusCode.Forbidden);
         (await server.Send("GET", Api + "/me", bearer: received.Tokens.AccessToken)).Expect(HttpStatusCode.Forbidden);
 
-        await SkipResendWindow(db, phone);
         var login = await VerifyOtp(server, new LoginOtp(phone));
         Checks.Require(login.Session.NextAction == "review", "Pending sign-in must show the review state.");
         (await server.Send("GET", Api + "/events", bearer: login.Tokens.AccessToken)).Expect(HttpStatusCode.Forbidden);
@@ -373,7 +366,6 @@ internal static class PostgreSqlAcceptance
         {
             await VerifyApplicationOtp(server, Applicant(number, "uye" + amount + "@example.com"));
             await db.Set<Member>().Where(m => m.Phone == number).ExecuteUpdateAsync(s => s.SetProperty(m => m.Status, "active"));
-            await SkipResendWindow(db, number);
             var session = await VerifyOtp(server, new LoginOtp(number));
             var access = session.Tokens.AccessToken;
             var version = await MakeEvent(db, amount);
@@ -386,12 +378,37 @@ internal static class PostgreSqlAcceptance
         Checks.Passed("account deletion removes free bookings and keeps accounts with real charges");
     }
 
+    private static async Task VerifyResendCooldown(InProcessServer server)
+    {
+        const string phone = "+905550007101";
+        async Task<Challenge> Request(object body, string path) =>
+            (await server.Send("POST", Api + path, body)).Expect(HttpStatusCode.Accepted).Read<Challenge>();
+        async Task SignInRefused() =>
+            (await server.Send("POST", Api + "/auth/otp-challenges", new LoginOtp(phone))).Expect(HttpStatusCode.TooManyRequests);
+        async Task Use(Challenge c) =>
+            (await server.Send("POST", Api + "/auth/otp-challenges/" + c.ChallengeId + "/verify", new VerifyRequest("111111")))
+                .Expect(HttpStatusCode.OK);
+
+        var application = await Request(Applicant(phone, "bekleme@example.com"), "/auth/application-otp-challenges");
+        await SignInRefused();
+        await Use(application);
+        (await server.Send("POST", Api + "/auth/otp-challenges/" + application.ChallengeId + "/verify", new VerifyRequest("111111")))
+            .Expect(HttpStatusCode.Gone);
+        for (var i = 0; i < 4; i++)
+        {
+            var signIn = await Request(new LoginOtp(phone), "/auth/otp-challenges");
+            await SignInRefused();
+            await Use(signIn);
+        }
+        await SignInRefused();
+        Checks.Passed("a used code no longer delays sign-in, an unused code still does and five codes per window remain the cap");
+    }
+
     private static async Task VerifyOpenUntilEnd(InProcessServer server, ClubDb db, TestGateway gateway)
     {
         const string number = "+905550007004";
         await VerifyApplicationOtp(server, Applicant(number, "gec.katilan@example.com"));
         await db.Set<Member>().Where(m => m.Phone == number).ExecuteUpdateAsync(s => s.SetProperty(m => m.Status, "active"));
-        await SkipResendWindow(db, number);
         var access = (await VerifyOtp(server, new LoginOtp(number))).Tokens.AccessToken;
 
         var running = await MakeEvent(db, 0);
