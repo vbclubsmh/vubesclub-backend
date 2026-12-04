@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using VubesClub.Api.Contracts;
 using VubesClub.Api.Infrastructure;
+using VubesClub.Api.Modules.Identity;
 using VubesClub.Api.Persistence;
 
 namespace VubesClub.Api.Modules.Catalog;
@@ -15,7 +16,13 @@ public static class CatalogEndpoints
             new Filters(await db.Set<SportRow>().OrderBy(s => s.Label).Select(s => new Sport(s.Code, s.Label,
                 s.FallbackCover == null ? null : new Media(s.FallbackCover, null))).ToListAsync(ct),
                 [new("easy", "Kolay"), new("moderate", "Orta"), new("hard", "Zor")]));
-        routes.MapGet("/events", List);
+        routes.MapGet("/events", async (string? sport, string? level, bool? savedOnly, bool? hasLocation, string? bbox,
+            string? cursor, int? limit, Caller caller, ClubDb db, CatalogQueries catalog, JourneyLog journey, CancellationToken ct) =>
+        {
+            var page = await List(sport, level, savedOnly, hasLocation, bbox, cursor, limit, caller, db, catalog, ct);
+            await journey.EventsSeen(caller.MemberId, ct);
+            return page;
+        });
         routes.MapGet("/events/{eventId:guid}", (Guid eventId, Guid? bookingId, CatalogQueries catalog, CancellationToken ct) =>
             catalog.Detail(eventId, bookingId, ct));
         routes.MapPut("/me/saved-events/{eventId:guid}", async (Guid eventId, Caller caller, ClubDb db, CancellationToken ct) =>

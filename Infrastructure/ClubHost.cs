@@ -41,6 +41,7 @@ public static class ClubHost
         else
             builder.Services.AddSingleton<IPaymentGateway, UnconfiguredGateway>();
         builder.Services.AddScoped<Caller>();
+        builder.Services.AddScoped<JourneyLog>();
         builder.Services.AddScoped<IdentityService>();
         builder.Services.AddScoped<ProfileService>();
         builder.Services.AddScoped<AccountService>();

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using VubesClub.Api.Contracts;
+using VubesClub.Api.Modules.Identity;
 using VubesClub.Api.Persistence;
 
 namespace VubesClub.Api.Infrastructure;
@@ -50,5 +51,6 @@ public static class HttpPipeline
         caller.Membership = result.Status;
         caller.Expires = result.Expires;
         context.Response.Headers.CacheControl = "no-store";
+        await context.RequestServices.GetRequiredService<JourneyLog>().Seen(result.Member, context.RequestAborted);
     }
 }

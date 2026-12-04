@@ -12,7 +12,8 @@ public sealed class IdentityService(
     ISmsCodes delivery,
     OtpProtector protector,
     TimeProvider clock,
-    IConfiguration configuration)
+    IConfiguration configuration,
+    JourneyLog journey)
 {
     private DateTime Now => clock.GetUtcNow().UtcDateTime;
     private bool UsesFixedOtp(string phone) => OtpCodes.FixedFor(configuration, phone);
@@ -97,16 +98,19 @@ public sealed class IdentityService(
         db.Add(challenge);
         string? recipientEmail = challenge.Email;
         string? recipientName = challenge.FullName;
+        Guid? signingIn = null;
         if (application is null)
         {
             var known = await db.Set<Member>().Where(m => m.Phone == phone)
-                .Select(m => new { m.Email, m.FullName }).SingleOrDefaultAsync(ct);
+                .Select(m => new { m.Id, m.Email, m.FullName }).SingleOrDefaultAsync(ct);
+            signingIn = known?.Id;
             recipientEmail = known?.Email;
             recipientName = known?.FullName;
         }
         await Deliver(challenge, now, new OtpTarget(phone, recipientEmail, recipientName), ct);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
+        if (signingIn is Guid memberId) await journey.CodeRequested(memberId, ct);
         return View(challenge, lastDispatch);
     }
 
@@ -229,6 +233,7 @@ public sealed class IdentityService(
         challenge.Consumed = true;
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
+        if (member is not null && !applicationCreated) await journey.SignedIn(member.Id, ct);
         return result;
     }
 

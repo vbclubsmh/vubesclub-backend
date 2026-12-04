@@ -192,6 +192,7 @@ internal static class PostgreSqlAcceptance
         Checks.Passed("refresh rotates tokens, rejects reuse and logout revokes the session");
         await VerifyAccounts(server, db, gateway);
         await VerifyResendCooldown(server);
+        await VerifyJourney(server, db);
         await VerifyOpenUntilEnd(server, db, gateway);
         await app.StopAsync();
     }
@@ -376,6 +377,52 @@ internal static class PostgreSqlAcceptance
             Checks.Require(kept == (expected == HttpStatusCode.NoContent ? 0 : 1), "Unexpected bookings after account deletion.");
         }
         Checks.Passed("account deletion removes free bookings and keeps accounts with real charges");
+    }
+
+    private static async Task VerifyJourney(InProcessServer server, ClubDb db)
+    {
+        const string phone = "+905550007201";
+        var applied = await VerifyApplicationOtp(server, Applicant(phone, "takip@example.com"));
+        var id = (await db.Set<Member>().AsNoTracking().SingleAsync(m => m.Phone == phone)).Id;
+        async Task<MemberJourney?> Read() => await db.Set<MemberJourney>().AsNoTracking().SingleOrDefaultAsync(j => j.Id == id);
+        Checks.Require((await Read())?.SignedInAt is null, "Verifying an application is not a sign-in.");
+
+        var approved = DateTime.UtcNow;
+        await db.Set<Member>().Where(m => m.Id == id).ExecuteUpdateAsync(s => s.SetProperty(m => m.Status, "active"));
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO member_journey (id, approved_at) VALUES ({id}, {approved})
+            ON CONFLICT (id) DO UPDATE SET approved_at = excluded.approved_at
+            """);
+
+        (await server.Send("GET", Api + "/auth/session", bearer: applied.Tokens.AccessToken)).Expect(HttpStatusCode.OK);
+        var opened = await Read();
+        Checks.Require(opened!.SeenAt >= opened.ApprovedAt && opened.SignedInAt is null && opened.EventsSeenAt is null,
+            "Opening the app after approval must be recorded on its own.");
+
+        var login = await VerifyOtp(server, new LoginOtp(phone));
+        var signed = await Read();
+        Checks.Require(signed!.CodeRequestedAt >= signed.ApprovedAt && signed.SignedInAt >= signed.CodeRequestedAt,
+            "Code request and sign-in must be recorded.");
+        (await server.Send("GET", Api + "/events", bearer: login.Tokens.AccessToken)).Expect(HttpStatusCode.OK);
+        var first = (await Read())!.EventsSeenAt;
+        (await server.Send("GET", Api + "/events", bearer: login.Tokens.AccessToken)).Expect(HttpStatusCode.OK);
+        Checks.Require(first is not null && (await Read())!.EventsSeenAt == first, "The first event list view must be kept.");
+
+        (await server.Send("DELETE", Api + "/me/account", bearer: login.Tokens.AccessToken)).Expect(HttpStatusCode.NoContent);
+        Checks.Require(await Read() is null, "Account deletion must remove the journey record.");
+
+        // Takip tablosu kullanılamasa da giriş ve etkinlik listesi çalışmalıdır.
+        const string other = "+905550007202";
+        await VerifyApplicationOtp(server, Applicant(other, "takipsiz@example.com"));
+        await db.Set<Member>().Where(m => m.Phone == other).ExecuteUpdateAsync(s => s.SetProperty(m => m.Status, "active"));
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE member_journey RENAME TO member_journey_off");
+        try
+        {
+            var session = await VerifyOtp(server, new LoginOtp(other));
+            (await server.Send("GET", Api + "/events", bearer: session.Tokens.AccessToken)).Expect(HttpStatusCode.OK);
+        }
+        finally { await db.Database.ExecuteSqlRawAsync("ALTER TABLE member_journey_off RENAME TO member_journey"); }
+        Checks.Passed("approval journey is recorded, removed with the account and never blocks sign-in");
     }
 
     private static async Task VerifyResendCooldown(InProcessServer server)
